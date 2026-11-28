@@ -41,11 +41,22 @@
       </div>
     </section>
 
+    <section class="party-board" aria-labelledby="party-heading">
+      <h2 id="party-heading">출전 구성</h2>
+      <div class="party-fields">
+        <label>캐릭터<select id="party-character" disabled></select></label>
+        <label>무기<select id="party-weapon" disabled></select></label>
+        <label>펫<select id="party-pet" disabled></select></label>
+      </div>
+      <p class="party-info" id="party-info"></p>
+      <p id="route-notice" class="notice" role="status" hidden></p>
+    </section>
     <section class="library" aria-label="해금 목록">
       <div class="tabs" role="tablist" aria-label="도감 분류">
         <button id="tab-skill" type="button" data-tab="skill" role="tab" aria-selected="true" aria-controls="entries">스킬</button>
         <button id="tab-artifact" type="button" data-tab="artifact" role="tab" aria-selected="false" aria-controls="entries" tabindex="-1">유물</button>
         <button id="tab-plan" type="button" data-tab="plan" role="tab" aria-selected="false" aria-controls="plan" tabindex="-1">추천 순서</button>
+        <button id="tab-route" type="button" data-tab="route" role="tab" aria-selected="false" aria-controls="route-panel" aria-label="해금경로" aria-describedby="route-count" tabindex="-1">해금경로<span id="route-count" aria-live="polite" hidden></span></button>
       </div>
       <div id="entries" role="tabpanel" aria-labelledby="tab-skill" aria-busy="true">
         <div class="filters">
@@ -83,9 +94,42 @@
       <div id="plan" class="plan" role="tabpanel" aria-labelledby="tab-plan" aria-busy="true" hidden>
         <div id="plan-content"></div>
       </div>
+      <div id="route-panel" class="route-panel" role="tabpanel" aria-labelledby="tab-route" aria-busy="true" hidden>
+        <h2>목표 묶음</h2>
+        <div class="route-basket" id="route-basket" aria-label="선택한 목표"></div>
+        <div class="route-actions">
+          <button type="button" id="route-picker-open" class="quiet" aria-haspopup="dialog" aria-controls="route-picker" disabled>미해금 항목 담기</button>
+          <button type="button" id="route-favorites" class="quiet" disabled>즐겨찾기 담기</button>
+          <button type="button" id="route-clear" class="quiet" disabled>비우기</button>
+          <button type="button" id="route-calculate" class="route-primary" aria-controls="route-result" disabled>최단경로</button>
+        </div>
+        <button type="button" id="route-hide" class="quiet" aria-controls="route-result" hidden>경로 접기</button>
+        <div id="route-result" class="route-result" hidden></div>
+      </div>
     </section>
     <footer id="catalog-version"></footer>
   </main>
+  <dialog id="route-picker" class="unlock-dialog" aria-labelledby="route-picker-title">
+    <header class="unlock-header">
+      <h2 id="route-picker-title">미해금 항목 담기</h2>
+      <button id="route-picker-close" class="quiet" type="button">닫기</button>
+    </header>
+    <div class="route-picker-filters">
+      <label>이름 검색<input id="route-picker-search" type="search" autofocus></label>
+      <label>종류
+        <select id="route-picker-kind">
+          <option value="all">전체</option>
+          <option value="skill">스킬</option>
+          <option value="artifact">유물</option>
+        </select>
+      </label>
+    </div>
+    <ul id="route-picker-list" class="route-picker-list" aria-label="미해금 항목"></ul>
+    <p id="route-picker-empty" class="empty" role="status" hidden>조건에 맞는 미해금 항목이 없어요.</p>
+    <div class="route-actions route-picker-actions">
+      <button id="route-picker-add" class="route-primary" type="button" disabled>담기</button>
+    </div>
+  </dialog>
   <dialog id="unlock-route" class="unlock-dialog" aria-labelledby="unlock-title">
     <header class="unlock-header">
       <div>

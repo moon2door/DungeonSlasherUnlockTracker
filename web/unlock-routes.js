@@ -7,6 +7,7 @@ const catalogPrerequisites = {
   s41: ["a7", "a123"],
   s55: ["a211"],
   s58: ["a206"],
+  s104: ["a38"],
   a6: ["s7"],
   a14: ["s6"],
   a26: ["s4"],
@@ -48,7 +49,7 @@ const catalogPrerequisites = {
   a374: ["a106", "a145", "a241"],
 };
 
-const preparations = {
+export const preparations = {
   s12: ["중독을 걸 수 있는 유물이나 스킬을 판에서 확보하세요. 아기 두꺼비의 독액도 사용할 수 있어요."],
   s28: ["판에서 맹독 구름을 획득해 장착하고 특수 개조를 완료하세요."],
   s33: ["말굽 자석은 인벤토리에 보유하고, 플라즈마는 판에서 얻어 개조하세요."],

@@ -140,7 +140,7 @@ export function prerequisiteKeys(key) {
   return definitions.get(key)?.requires ?? [];
 }
 
-export function recommend(snapshot) {
+export function recommend(snapshot, prerequisites = prerequisiteKeys) {
   const skills = snapshot.skills.map((entry) => ({ ...entry, key: entryKey(entry, "skill"), objective: true }));
   const artifacts = snapshot.artifacts.map((entry) => ({
     ...entry, key: entryKey(entry, "artifact"), objective: highGrade(entry),
@@ -151,20 +151,21 @@ export function recommend(snapshot) {
   const needed = new Set(pendingGoals.map((entry) => entry.key));
   // Walk the remaining goals and add any still-locked catalog prerequisites.
   for (const key of needed) {
-    for (const required of prerequisiteKeys(key)) {
+    for (const required of prerequisites(key)) {
       const prerequisite = byKey.get(required);
       if (prerequisite && !prerequisite.unlocked) needed.add(required);
     }
   }
+  const goal = (entry) => ({
+    ...entry,
+    prerequisites: [...new Set(prerequisites(entry.key))].map((key) => byKey.get(key)).filter((item) => item && !item.unlocked),
+  });
   const planned = routes.map(({ targets, ...route }) => ({
     ...route,
-    items: targets.filter(({ key }) => needed.has(key)).map(({ key, requires }) => ({
-      ...byKey.get(key),
-      prerequisites: requires.map((id) => byKey.get(id)).filter((item) => item && !item.unlocked),
-    })),
+    items: targets.filter(({ key }) => needed.has(key)).map(({ key }) => goal(byKey.get(key))),
   })).filter(({ items }) => items.length > 0);
   const other = entries.filter((entry) => needed.has(entry.key) && !definitions.has(entry.key))
-    .map((entry) => ({ ...entry, prerequisites: [] }));
+    .map(goal);
   const ready = [];
   const following = [];
   const character = [];

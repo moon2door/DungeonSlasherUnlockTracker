@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>DungeonSlasherDashboard</AssemblyName>
+    <Version>1.1.4</Version>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>
   </PropertyGroup>
   <ItemGroup>
@@ -16,6 +17,12 @@
     <EmbeddedResource Include="web/unlock-routes.js" LogicalName="unlock-routes.js" />
     <EmbeddedResource Include="web/unlock-loadouts.js" LogicalName="unlock-loadouts.js" />
     <EmbeddedResource Include="web/loadouts.js" LogicalName="loadouts.js" />
+    <EmbeddedResource Include="web/party.js" LogicalName="party.js" />
+    <EmbeddedResource Include="web/route-solver.js" LogicalName="route-solver.js" />
+    <EmbeddedResource Include="web/route-planner.js" LogicalName="route-planner.js" />
+    <EmbeddedResource Include="web/route-worker.js" LogicalName="route-worker.js" />
+    <EmbeddedResource Include="web/damage-build.js" LogicalName="damage-build.js" />
+    <EmbeddedResource Include="web/gear-view.js" LogicalName="gear-view.js" />
     <EmbeddedResource Include="generated/icons.png" LogicalName="icons.png" />
     <EmbeddedResource Include="generated/catalog.json" LogicalName="catalog.json" />
   </ItemGroup>

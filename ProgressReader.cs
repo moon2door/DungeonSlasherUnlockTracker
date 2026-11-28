@@ -23,6 +23,21 @@ internal sealed class ProgressReader
             ?? throw new InvalidDataException("내장 도감 데이터를 읽을 수 없어요.");
     }
 
+    internal bool HasParty(Party party) =>
+        _catalog.Equipment.Characters.Any(character =>
+            character.Id == party.Character && character.Weapons.Any(weapon => weapon.Id == party.Weapon))
+        && (party.Pet is null || _catalog.Equipment.Pets.Any(pet => pet.Id == party.Pet));
+
+    internal bool HasGoal(string? key)
+    {
+        if (key is null || !FavoritesStore.IsEntryKey(key)) return false;
+        int id = int.Parse(key.AsSpan(1), CultureInfo.InvariantCulture);
+        if (key[0] == 's') return _catalog.Skills.Any(skill => skill.Id == id);
+
+        string kind = key[0] switch { 'c' => "curse", 'v' => "arena", _ => "artifact" };
+        return _catalog.Artifacts.Any(artifact => artifact.Kind == kind && artifact.Id == id);
+    }
+
     internal async Task<ProgressSnapshot> ReadAsync(CancellationToken cancellationToken)
     {
         await _readGate.WaitAsync(cancellationToken);
@@ -94,7 +109,8 @@ internal sealed class ProgressReader
             return new ProgressSnapshot(_catalog.Version, savedAt,
                 _catalog.Skills.Select(item => Describe(item, skillIds.Contains(item.Id))).ToArray(),
                 _catalog.Artifacts.Select(item => Describe(item, item.Kind == "curse"
-                    ? curses.Contains(item.Id) : artifacts.Contains(item.Id))).ToArray());
+                    ? curses.Contains(item.Id) : artifacts.Contains(item.Id))).ToArray(),
+                _catalog.Equipment, RouteProgress.Read(save, _catalog.Equipment), _catalog.Combat);
         }
         finally
         {
@@ -138,7 +154,7 @@ internal sealed class ProgressReader
     {
         string kindLabel = item.Kind switch { "curse" => "저주", "arena" => "투기장 전용", _ => "" };
         return new EntryView(item.Id, item.Name, item.Grade, item.Condition, item.Tags,
-            item.Icon, kindLabel, item.DefaultUnlocked || unlocked);
+            item.Icon, kindLabel, item.DefaultUnlocked || unlocked, item.Chapter);
     }
 
     private static bool LooksLikeJson(ReadOnlySpan<byte> data)
@@ -180,9 +196,11 @@ internal sealed class ProgressReader
     }
 }
 
-internal sealed record Catalog(string Version, CatalogEntry[] Skills, CatalogEntry[] Artifacts);
+internal sealed record Catalog(string Version, CatalogEntry[] Skills, CatalogEntry[] Artifacts, EquipmentCatalog Equipment,
+    JsonElement? Combat);
 internal sealed record CatalogEntry(int Id, string Kind, string Name, string Grade, string Condition,
-    string Tags, int Icon, bool DefaultUnlocked);
+    string Tags, int Icon, bool DefaultUnlocked, int Chapter);
 internal sealed record EntryView(int Id, string Name, string Grade, string Condition, string Tags,
-    int Icon, string KindLabel, bool Unlocked);
-internal sealed record ProgressSnapshot(string CatalogVersion, DateTime SaveTime, EntryView[] Skills, EntryView[] Artifacts);
+    int Icon, string KindLabel, bool Unlocked, int Chapter);
+internal sealed record ProgressSnapshot(string CatalogVersion, DateTime SaveTime, EntryView[] Skills, EntryView[] Artifacts,
+    EquipmentCatalog Equipment, RouteProgress RouteState, JsonElement? Combat);

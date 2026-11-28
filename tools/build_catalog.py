@@ -19,7 +19,7 @@ TAG_NAMES = {
     "Lightning": "번개", "Bleed": "출혈", "Divinity": "신성", "Darkness": "암흑",
 }
 GRADES = ("하급", "중급", "상급", "특급", "보스")
-TABLES = {"ArtifactTable", "SkillTable", "ArenaTable"}
+TABLES = {"ArtifactTable", "SkillTable", "ArenaTable", "PlayerInfoTable", "PetTable", "InfoTable"}
 ATLAS_COLUMNS = 20
 TILE_SIZE = 44
 
@@ -62,7 +62,7 @@ def read_localization(data):
         flag_count = count(100)
         aligned_bytes(flag_count)
         strings()  # Touch translations.
-        if values and key.startswith(("Skill/", "Artifact/")):
+        if values and key.startswith(("Skill/", "Artifact/", "Character/", "Pet/")):
             result[key] = " ".join(html.unescape(re.sub(r"<[^>]+>", "", values[0])).split())
     return result
 
@@ -95,10 +95,79 @@ def windows_bundle(game_data, pattern):
     return str(paths[0])
 
 
-def table_rows(columns):
+def table_rows(columns, parse_id=int):
     names = [key.split(":")[0].strip() for key in columns]
     rows = (dict(zip(names, values)) for values in zip(*columns.values(), strict=True))
-    return {int(row["id"] or 0): row for row in rows}
+    return {parse_id(row["id"] or "0"): row for row in rows}
+
+
+def combat_data(tables, skills, artifacts):
+    def numbers(row, fields):
+        stats = {}
+        for label, column in fields.items():
+            value = row.get(column)
+            if value:
+                stats[label] = float(value)
+        return stats
+
+    skill_fields = {
+        "power": "SkillPower", "powerScale": "SkillPowerMag", "chance": "SkillPlusChance",
+        "cooldown": "SkillCoolTime", "statusChance": "SkillEffectChance", "count": "SkillCount",
+        "chain": "SkillChainCount", "hits": "AttackCount", "duration": "LifeTime",
+        "interval": "AttackCoolTime", "value": "SkillValue", "value2": "SkillValue2",
+    }
+    artifact_fields = {
+        "power": "SkillPower", "chance": "SkillChance", "haste": "SkillHaste",
+        "cooldown": "SkillCoolTime", "count": "SkillCount", "countScale": "SkillCountPer",
+        "chain": "SkillChain", "duration": "SkillLifeTimePer", "attack": "AttackPower",
+        "speed": "PlayerAttackSpeed", "crit": "CriticalChance", "scale": "SkillScale",
+        "effectPower": "ArtifactPower", "effectChance": "ArtifactChance",
+        "effectDamage": "ArtifactDamage", "effectCount": "ArtifactCount",
+        "effectCooldown": "ArtifactCoolTime",
+    }
+    skill_rows = table_rows(tables["SkillTable"]["SkillData"])
+    skill_mods = table_rows(tables["SkillTable"]["SkillModData"])
+    artifact_rows = table_rows(tables["ArtifactTable"]["ArtifactData"])
+    artifact_tags = table_rows(tables["ArtifactTable"]["ArtifactTag"])
+    traits = table_rows(tables["InfoTable"]["Trait"])
+    trait_types = {
+        0: "출혈", 100: "화염", 200: "번개", 300: "냉기", 400: "독", 500: "신성", 600: "암흑",
+        10000: "물리", 10100: "마법", 10200: "저주", 10300: "조준", 10400: "폭탄",
+        10500: "주문", 10600: "투사체", 10700: "근접", 10800: "연쇄", 10900: "소환",
+    }
+    def artifact_stats(row, tags):
+        return {
+            **numbers(row, artifact_fields),
+            "tags": [label for key, label in TAG_NAMES.items() if tags.get("Tag_" + key) == "1" and tags.get("all") != "1"],
+            "any": tags.get("AndOr") == "1",
+            "used": row.get("Consumable") == "true" or row.get("Usable") == "true",
+        }
+
+    skill_stats = {item["id"]: numbers(skill_rows[item["id"] * 10], skill_fields) for item in skills}
+    lightning_mods = {
+        16: {160: {"markPower": "Other1", "markTime": "Other2"}, 162: {"extraDuration": "SkillLifeTime"}},
+        37: {370: {"counterInterval": "Other1"}, 371: {"counterShock": "Other1"}, 372: {"shockTargetPower": "Other1"}},
+        98: {
+            980: {"extraConversion": "SkillConversion"},
+            981: {"powerPerConversion": "Other1", "conversionPowerCap": "Other2"},
+            982: {"extraShockStacks": "Other1"},
+        },
+    }
+    for skill_id, upgrades in lightning_mods.items():
+        if skill_id in skill_stats:
+            for mod_id, fields in upgrades.items():
+                skill_stats[skill_id].update(numbers(skill_mods.get(mod_id, {}), fields))
+    if 22 in skill_stats:
+        skill_stats[22].update(numbers(skill_rows[220], {"travelSpeed": "ProjectileSpeed", "hitWidth": "SpecialSearchSizeX"}))
+
+    return {
+        "skills": skill_stats,
+        "artifacts": {item["id"]: artifact_stats(artifact_rows[item["id"]], artifact_tags.get(item["id"], {}))
+                      for item in artifacts if item["kind"] == "artifact"},
+        "traits": {tag: [[int(row["count"]), *(float(row.get(f"value{i:02}") or 0) for i in range(1, 8))]
+                         for id_, row in sorted(traits.items()) if base < id_ < base + 100]
+                   for base, tag in trait_types.items()},
+    }
 
 
 def read_references(bundles, database, field):
@@ -135,6 +204,7 @@ def catalog_entries(tables, terms, bundles):
         return {
             "id": id_, "kind": kind, "name": terms[key + (".name" if kind == "skill" else ".Name")],
             "grade": grade, "tags": tags, "condition": condition or "도감에 표시된 조건 없음",
+            "chapter": int(table.get("Chapter") or 0),
             "icon": asset["iconData"]["address"], "defaultUnlocked": kind == "arena" or table.get("Unlock") == "1",
         }
 
@@ -161,6 +231,42 @@ def catalog_entries(tables, terms, bundles):
             artifact_entries.append(entry(id_, "curse", f"Artifact/CursedArti{id_}", table, asset))
     artifact_entries.extend(arena_entries)
     return skill_entries, artifact_entries
+
+
+def equipment_tags(row):
+    tags = {}
+    for tag, label in TAG_NAMES.items():
+        count = int(row.get("Tag_" + tag) or 0)
+        if count > 0:
+            tags[label] = count
+    return tags
+
+
+def equipment_entries(tables, terms, bundles):
+    weapon_rows = table_rows(tables["PlayerInfoTable"]["WeaponData"], str)
+    pet_rows = table_rows(tables["PetTable"]["PetTag"])
+    characters = []
+    for asset in read_references(bundles, "PlayerCharacterDatabase", "characters"):
+        character = asset["m_Name"].split()[-1]
+        key = f"Character/{character}"
+        weapons = []
+        for weapon in asset["weapons"]:
+            id_ = weapon["id"]
+            if weapon["cantUse"] or id_ >= 900:
+                continue
+            row = weapon_rows.get(f"{character}{id_:02d}", {})
+            weapons.append({"id": id_, "name": terms[f"{key} Weapon Name {id_}"], "tags": equipment_tags(row)})
+        characters.append({
+            "id": character, "name": terms[key], "passive": terms.get(f"{key} Level Info 1", ""), "weapons": weapons,
+        })
+
+    pets = []
+    for asset in read_references(bundles, "PetDatabase", "pets"):
+        if asset["isDisabled"]:
+            continue
+        id_ = asset["petId"]
+        pets.append({"id": id_, "name": terms[f"Pet/PetName{id_}"], "tags": equipment_tags(pet_rows.get(id_, {}))})
+    return {"characters": characters, "pets": pets}
 
 
 def make_atlas(entries, bundles):
@@ -206,7 +312,13 @@ def main():
     skills, artifacts = catalog_entries(tables, terms, bundles)
     atlas, icon_count = make_atlas(skills + artifacts, bundles)
     artifacts.sort(key=lambda entry: (GRADES.index(entry["grade"]), entry["kind"] != "artifact", entry["id"]))
-    catalog = {"version": version, "skills": skills, "artifacts": artifacts}
+    catalog = {
+        "version": version,
+        "skills": skills,
+        "artifacts": artifacts,
+        "equipment": equipment_entries(tables, terms, bundles),
+        "combat": combat_data(tables, skills, artifacts),
+    }
     output = Path(__file__).resolve().parents[1] / "generated"
     output.mkdir(exist_ok=True)
     atlas.save(output / "icons.png", optimize=True)

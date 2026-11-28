@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 internal static partial class Program
 {
     private const string Title = "던전슬래셔 해금 현황";
+    private static readonly Version DashboardVersion = typeof(Program).Assembly.GetName().Version!;
 
     public static async Task Main(string[] args)
     {
@@ -32,8 +33,10 @@ internal static partial class Program
     {
         string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "DungeonSlasherUnlockTracker");
+        if (headless && Environment.GetEnvironmentVariable("DUNGEONSLASHER_DASHBOARD_DATA") is { Length: > 0 } dataPath)
+            directory = Path.GetFullPath(dataPath);
         Directory.CreateDirectory(directory);
-        string session = Path.Combine(directory, "launcher.session");
+        string session = Path.Combine(directory, "launcher-v2.session");
         using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false })
         {
             Timeout = TimeSpan.FromMilliseconds(500),
@@ -48,7 +51,7 @@ internal static partial class Program
             }
             catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
             {
-                Uri? address = await RunningAddressAsync(session, client);
+                Uri? address = await ReuseOrUpgradeAsync(session, client);
                 if (address is not null)
                 {
                     OpenDashboard(address.AbsoluteUri, headless);
@@ -61,7 +64,12 @@ internal static partial class Program
             using (lease)
             {
                 lease.SetLength(0);
-                try { await ServeAsync(headless, lease, new FavoritesStore(Path.Combine(directory, "favorites.json"))); }
+                try
+                {
+                    await ServeAsync(headless, lease,
+                        new FavoritesStore(Path.Combine(directory, "favorites.json")),
+                        new PlannerStore(Path.Combine(directory, "planner.json")));
+                }
                 finally { lease.SetLength(0); }
             }
             return;
@@ -69,7 +77,7 @@ internal static partial class Program
         throw new InvalidOperationException("실행 중인 대시보드에 연결할 수 없어요. 잠시 뒤 다시 열어 주세요.");
     }
 
-    private static async Task<Uri?> RunningAddressAsync(string session, HttpClient client)
+    private static async Task<Uri?> ReuseOrUpgradeAsync(string session, HttpClient client)
     {
         try
         {
@@ -84,7 +92,20 @@ internal static partial class Program
             string path = address.AbsolutePath;
             if (path.Length != 34 || path[^1] != '/' || !path[1..^1].All(Uri.IsHexDigit)) return null;
             using HttpResponseMessage response = await client.GetAsync(new Uri(address, "ping"));
-            return response.StatusCode == HttpStatusCode.NoContent ? address : null;
+            if (response.StatusCode != HttpStatusCode.NoContent) return null;
+
+            using HttpResponseMessage version = await client.GetAsync(new Uri(address, "version"));
+            if (version.IsSuccessStatusCode && Version.TryParse(await version.Content.ReadAsStringAsync(), out Version? running))
+            {
+                if (running >= DashboardVersion) return address;
+            }
+            else if (version.StatusCode != HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            using HttpResponseMessage stopped = await client.PostAsync(new Uri(address, "stop"), null);
+            return null;
         }
         catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
         {
@@ -98,7 +119,7 @@ internal static partial class Program
         else Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
     }
 
-    private static async Task ServeAsync(bool headless, FileStream lease, FavoritesStore favorites)
+    private static async Task ServeAsync(bool headless, FileStream lease, FavoritesStore favorites, PlannerStore planner)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
@@ -111,7 +132,7 @@ internal static partial class Program
         {
             options.Listen(IPAddress.Loopback, 0);
             options.AddServerHeader = false;
-            options.Limits.MaxRequestBodySize = 1024;
+            options.Limits.MaxRequestBodySize = 16 * 1024;
         });
         await using var app = builder.Build();
         var reader = new ProgressReader();
@@ -128,7 +149,7 @@ internal static partial class Program
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers["Content-Security-Policy"] =
                 "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-                "img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+                "img-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             if (context.Request.Path.Value?.StartsWith(route, StringComparison.Ordinal) == true)
@@ -142,8 +163,15 @@ internal static partial class Program
         app.MapGet(route + "unlock-routes.js", () => Resource("unlock-routes.js", "text/javascript; charset=utf-8"));
         app.MapGet(route + "unlock-loadouts.js", () => Resource("unlock-loadouts.js", "text/javascript; charset=utf-8"));
         app.MapGet(route + "loadouts.js", () => Resource("loadouts.js", "text/javascript; charset=utf-8"));
+        foreach (string file in new[] { "party.js", "route-solver.js", "route-planner.js", "route-worker.js",
+            "damage-build.js", "gear-view.js" })
+            app.MapGet(route + file, () => Resource(file, "text/javascript; charset=utf-8"));
         app.MapGet(route + "icons.png", () => Resource("icons.png", "image/png"));
         app.MapGet(route + "ping", () => Results.NoContent());
+        app.MapGet(route + "version", () => Results.Text(DashboardVersion.ToString()));
+        app.MapGet(route + "planner", () => PlannerResponse(planner.Read));
+        app.MapPost(route + "planner", (PlannerChange change) =>
+            PlannerResponse(() => planner.Change(change, reader)));
         app.MapGet(route + "favorites", () =>
             FavoritesResponse(favorites.Read, "즐겨찾기를 불러오지 못했어요."));
         app.MapPost(route + "favorites", (FavoriteChange change) =>
@@ -204,6 +232,23 @@ internal static partial class Program
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
             return Results.Json(new { error = message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    private static IResult PlannerResponse(Func<PlannerPreferences> action)
+    {
+        try
+        {
+            return Results.Json(action());
+        }
+        catch (ArgumentException error)
+        {
+            return Results.BadRequest(new { error = error.Message });
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return Results.Json(new { error = "목표 묶음과 출전 구성을 읽거나 저장할 수 없어요." },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }
 

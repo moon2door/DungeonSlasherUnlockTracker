@@ -1,6 +1,7 @@
 import { entryKey } from "./recommendations.js";
 import { recommendLoadout, unlockedLoadoutArtifacts } from "./loadouts.js";
 import { unlockPrerequisiteKeys } from "./unlock-routes.js";
+import { allowsSkill } from "./party.js";
 
 const attackSlots = 6;
 const buffSlots = 2;
@@ -16,7 +17,7 @@ const combatCondition = /처치|클리어|대미지.{0,10}(?:입히|달성)|피�
 const compactTiers = new Set(["저주", "폭탄"]);
 
 // Equipped-artifact trait bonuses, distinct from their skill damage tags.
-const artifactTraits = {
+export const artifactTraits = {
   27: { 출혈: 1 },
   33: { 신성: 1 },
   34: { 신성: 1 },
@@ -56,7 +57,7 @@ const gearNotes = {
   331: "공격력 +44 · 보스 처형 체력 한도 증가",
 };
 
-const temporaryTraits = {
+export const temporaryTraits = {
   202: "번개", 203: "화염", 204: "냉기", 205: "독", 206: "출혈",
   211: "번개", 212: "화염", 213: "신성", 214: "독",
 };
@@ -73,7 +74,7 @@ const fightArtifacts = {
 };
 
 // Some goals describe a collection or a status without naming the equipment.
-const requiredGear = {
+export const requiredGear = {
   s33: ["s22", "a150"],
   s70: ["a134"],
   s83: ["a33"],
@@ -109,7 +110,7 @@ const combatSkills = {
 const attackPreference = [33, 11, 4, 5, 22, 55, 20, 24, 19, 12, 14, 21, 25, 13, 46, 32, 43, 0, 84, 40, 85, 51];
 const generalCombatSkills = [5, 4, 11, 22, 14, 33, 24, 20, 43, 2];
 
-function traitGoals(key, condition) {
+export function traitGoals(key, condition) {
   if (["s70", "a134", "a357"].includes(key)) return [{ tag: "폭탄", target: 2 }];
   if (key === "a331") return [];
   return Array.from(condition.matchAll(traitCondition), ([, count, tag, tier]) => {
@@ -140,11 +141,13 @@ function artifactNote(item, artifacts) {
   return bonuses.join(" · ");
 }
 
-function selectBuild(snapshot, key, gear, goals, condition, label) {
+function selectBuild(snapshot, key, gear, goals, condition, label, party) {
   const notes = [];
+  if (party) notes.push("출전 구성 · " + party.label);
   const fireOnly = key === "s104";
   const skillPool = snapshot.skills
-    .filter((item) => entryKey(item, "skill") !== key && !tagsOf(item).includes("인챈트"));
+    .filter((item) => entryKey(item, "skill") !== key && !tagsOf(item).includes("인챈트")
+      && (!party || allowsSkill(party.character.id, item)));
   const artifactPool = snapshot.artifacts
     .filter((item) => entryKey(item, "artifact") !== key && !item.kindLabel);
   const requiredArtifacts = artifactPool.filter((item) => gear.has(entryKey(item, "artifact")));
@@ -157,8 +160,9 @@ function selectBuild(snapshot, key, gear, goals, condition, label) {
   const buffs = skillPool.filter((item) => gear.has(entryKey(item, "skill")) && tagsOf(item).includes("버프"))
     .slice(0, buffSlots);
 
+  const total = (tag, skills, relics, consumables) => traitTotal(tag, skills, relics, consumables) + (party?.traits[tag] ?? 0);
   const deficit = (skills, relics) => goals.reduce((sum, { tag, target }) =>
-    sum + Math.max(0, target - traitTotal(tag, skills, relics, used)), 0);
+    sum + Math.max(0, target - total(tag, skills, relics, used)), 0);
 
   const skillOrder = new Map([...new Set([...(combatSkills[key] ?? []), ...attackPreference])]
     .map((id, index) => [id, index]));
@@ -242,7 +246,7 @@ function selectBuild(snapshot, key, gear, goals, condition, label) {
 
   const skills = [...attacks, ...buffs];
   for (const { tag, target } of goals) {
-    if (traitTotal(tag, skills, artifacts, used) >= target || used.some(({ id }) => temporaryTraits[id] === tag)) continue;
+    if (total(tag, skills, artifacts, used) >= target || used.some(({ id }) => temporaryTraits[id] === tag)) continue;
     const boostId = Object.keys(temporaryTraits).find((id) =>
       temporaryTraits[id] === tag && artifactPool.some((item) => item.id === Number(id) && item.unlocked));
     if (boostId) used.push(artifactPool.find((item) => item.id === Number(boostId)));
@@ -250,8 +254,8 @@ function selectBuild(snapshot, key, gear, goals, condition, label) {
   const unlocked = (list) => list.filter((item) => item.unlocked);
   const synergies = goals.map(({ tag, target }) => ({
     tag, target,
-    planned: traitTotal(tag, skills, artifacts, used),
-    current: traitTotal(tag, unlocked(skills), unlocked(artifacts), unlocked(used)),
+    planned: total(tag, skills, artifacts, used),
+    current: total(tag, unlocked(skills), unlocked(artifacts), unlocked(used)),
   }));
   if (artifacts.length === expandedArtifactSlots) notes.push("유물 7번째 칸은 마법의 배낭을 획득하면 사용할 수 있어요.");
   if (key === "a331") notes.push("암흑 스킬과 시너지 유물을 모아 보스를 처형할 수 있는 단계까지 올리세요.");
@@ -277,7 +281,7 @@ function selectBuild(snapshot, key, gear, goals, condition, label) {
   };
 }
 
-export function buildUnlockLoadouts(snapshot, key, goal) {
+export function buildUnlockLoadouts(snapshot, key, goal, party) {
   if (goal.kindLabel) return [];
   const condition = goal.condition;
   const entries = new Map([
@@ -292,10 +296,10 @@ export function buildUnlockLoadouts(snapshot, key, goal) {
   const goals = traitGoals(key, condition);
   if (key === "a375") {
     return [
-      selectBuild(snapshot, key, gear, goals.filter(({ tag }) => tag === "화염"), condition, "철혈의 요새"),
-      selectBuild(snapshot, key, gear, goals.filter(({ tag }) => tag === "냉기"), condition, "고대 도시 그랑펠"),
+      selectBuild(snapshot, key, gear, goals.filter(({ tag }) => tag === "화염"), condition, "철혈의 요새", party),
+      selectBuild(snapshot, key, gear, goals.filter(({ tag }) => tag === "냉기"), condition, "고대 도시 그랑펠", party),
     ];
   }
   if (goals.length === 0 && gear.size === 0 && !combatSkills[key] && !combatCondition.test(condition)) return [];
-  return [selectBuild(snapshot, key, gear, goals, condition)];
+  return [selectBuild(snapshot, key, gear, goals, condition, undefined, party)];
 }
