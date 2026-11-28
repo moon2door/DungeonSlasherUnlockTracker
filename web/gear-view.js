@@ -15,11 +15,14 @@ function row(label, items, loadout, iconFrame) {
   list.setAttribute("aria-label", label);
   const counted = new Map();
   for (const item of items) {
-    const entry = counted.get(item.key);
-    if (entry) entry.count++;
-    else counted.set(item.key, { item, count: 1 });
+    const key = item.key + "." + (item.upgrade?.mask ?? 0);
+    const entry = counted.get(key);
+    if (entry) {
+      entry.count++;
+      for (const note of item.upgrade?.notes ?? []) entry.notes.add(note);
+    } else counted.set(key, { item, count: 1, notes: new Set(item.upgrade?.notes) });
   }
-  for (const { item, count } of counted.values()) {
+  for (const { item, count, notes } of counted.values()) {
     const pick = make("li", "loadout-item");
     pick.dataset.gearKey = item.key;
     if (item.icon >= 0) pick.append(iconFrame(item.icon));
@@ -28,10 +31,16 @@ function row(label, items, loadout, iconFrame) {
       pick.append(make("span", "gear-mark", "7번째 칸"));
     if (item.key === artifactBag) pick.append(make("span", "gear-mark", "유물 슬롯 +1"));
     if (item.key === "a227") pick.append(make("span", "gear-mark", "스킬 칸 3개"));
-    const upgradeNote = loadout.upgradeNotes?.[item.key];
-    if (upgradeNote) {
-      pick.title = upgradeNote;
-      pick.append(make("span", "gear-mark", "일반 개조"));
+    if (item.key === "a35") pick.append(make("span", "gear-mark", "서브 발동 불가"));
+    if (item.key === "a88") pick.append(make("span", "gear-mark", "신성만 발동"));
+    if (item.key === "a90") pick.append(make("span", "gear-mark", "기본 기술 중심"));
+    if (item.key === "a104") pick.append(make("span", "gear-mark", "조작 반전"));
+    if (item.upgrade) {
+      const { mask, normal, special } = item.upgrade;
+      const label = special ? "특수 개조" : "일반 개조 " + normal + "회";
+      pick.dataset.upgradeMask = mask;
+      pick.title = [...notes].join("\n");
+      pick.append(make("span", special ? "gear-mark gear-special-upgrade" : "gear-mark", label));
     }
     if (loadout.consumables?.includes(item.key) && temporaryTraits[item.id]) {
       const duration = temporaryTraits[item.id] + " +1 · 2스테이지" + (item.id >= 211 ? " · 피격 시 해제" : "");

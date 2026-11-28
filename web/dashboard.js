@@ -19,6 +19,7 @@ let closed = false;
 let refreshing = false;
 let stopping = false;
 let planWorker, planSnapshot, planParty, planObserver;
+let unlockBuildRevision = 0;
 const planRequests = new Map();
 
 atlas.src = "./icons.png";
@@ -149,8 +150,21 @@ function openUnlockRoute(key) {
   $("unlock-steps").replaceChildren(steps);
   $("unlock-completed").hidden = route.completed.length === 0;
   $("unlock-completed").textContent = "선행 해금 완료 · " + route.completed.join(" · ");
-  renderUnlockLoadouts(buildUnlockLoadouts(snapshot, key, route.goal, planner.party()));
   const dialog = $("unlock-route");
+  const revision = ++unlockBuildRevision;
+  const fallback = () => renderUnlockLoadouts(buildUnlockLoadouts(snapshot, key, route.goal, planner.party()));
+  if (route.goal.unlocked) fallback();
+  else {
+    const content = $("unlock-loadout-content");
+    $("unlock-loadout").hidden = false;
+    dialog.classList.add("has-loadout");
+    content.replaceChildren(text("p", "구성 계산 중…", "plan-condition"));
+    requestBuild(key).then((build) => {
+      if (!dialog.open || revision !== unlockBuildRevision) return;
+      if (build.loadout) content.replaceChildren(...buildPreview(build));
+      else fallback();
+    });
+  }
   dialog.showModal();
   dialog.scrollTop = 0;
 }
@@ -283,7 +297,19 @@ function render() {
   $("empty").textContent = favoritesOnly ? "조건에 맞는 즐겨찾기가 없어요." : "조건에 맞는 항목이 없어요.";
 }
 
+function updatePlanContext() {
+  const partyKey = JSON.stringify(planner.party()?.choice);
+  if (planSnapshot === snapshot && planParty === partyKey) return;
+  planWorker?.terminate();
+  planWorker = null;
+  for (const request of planRequests.values()) request.resolve({ note: "출전 구성이 바뀌었어요." });
+  planRequests.clear();
+  planSnapshot = snapshot;
+  planParty = partyKey;
+}
+
 function requestBuild(key) {
+  updatePlanContext();
   if (!planWorker) {
     planWorker = new Worker(new URL("./route-worker.js", import.meta.url), { type: "module" });
     planWorker.onmessage = ({ data }) => planRequests.get(data.goal)?.resolve(data.preview ?? { note: data.error });
@@ -304,6 +330,13 @@ function requestBuild(key) {
   return planRequests.get(key).result;
 }
 
+function buildPreview(build) {
+  const label = build.stage > 1 ? build.stage + "판 · " + build.party : build.party;
+  const party = text("p", label, "plan-build-party");
+  party.title = build.path;
+  return [party, gearView(build.loadout, iconFrame)];
+}
+
 function goalBuild(item, openIds, show) {
   const detail = planDetails("build-" + item.key, "추천 구성", openIds);
   const content = text("div", "", "plan-build-content");
@@ -320,10 +353,7 @@ function goalBuild(item, openIds, show) {
       content.replaceChildren(text("p", build.note, "plan-condition"));
       return;
     }
-    const label = build.stage > 1 ? build.stage + "판 · " + build.party : build.party;
-    const party = text("p", label, "plan-build-party");
-    party.title = build.path;
-    content.replaceChildren(party, gearView(build.loadout, iconFrame));
+    content.replaceChildren(...buildPreview(build));
   };
   detail.addEventListener("toggle", load);
   if (detail.open) {
@@ -389,14 +419,7 @@ function renderPlan() {
   const container = $("plan-content");
   const openIds = new Set(Array.from(container.querySelectorAll("details[open]"),
     (details) => details.dataset.planId));
-  const partyKey = JSON.stringify(planner.party()?.choice);
-  if (planSnapshot !== snapshot || planParty !== partyKey) {
-    planWorker?.terminate();
-    planWorker = null;
-    planRequests.clear();
-    planSnapshot = snapshot;
-    planParty = partyKey;
-  }
+  updatePlanContext();
   planObserver?.disconnect();
   planObserver = new IntersectionObserver((entries, observer) => {
     for (const entry of entries.filter((item) => item.isIntersecting)) {

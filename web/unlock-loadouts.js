@@ -77,6 +77,8 @@ const fightArtifacts = {
 export const requiredGear = {
   s33: ["s22", "a150"],
   s70: ["a134"],
+  s81: ["s1"],
+  s82: ["s22"],
   s83: ["a33"],
   s102: ["a357"],
   a30: ["a29"],

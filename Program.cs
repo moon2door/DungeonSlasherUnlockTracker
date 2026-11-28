@@ -164,7 +164,7 @@ internal static partial class Program
         app.MapGet(route + "unlock-loadouts.js", () => Resource("unlock-loadouts.js", "text/javascript; charset=utf-8"));
         app.MapGet(route + "loadouts.js", () => Resource("loadouts.js", "text/javascript; charset=utf-8"));
         foreach (string file in new[] { "party.js", "route-solver.js", "route-planner.js", "route-worker.js",
-            "damage-build.js", "gear-view.js" })
+            "damage-build.js", "build-score.js", "skill-upgrades.js", "gear-view.js" })
             app.MapGet(route + file, () => Resource(file, "text/javascript; charset=utf-8"));
         app.MapGet(route + "icons.png", () => Resource("icons.png", "image/png"));
         app.MapGet(route + "ping", () => Results.NoContent());

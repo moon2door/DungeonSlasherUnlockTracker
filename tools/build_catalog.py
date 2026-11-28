@@ -101,7 +101,7 @@ def table_rows(columns, parse_id=int):
     return {parse_id(row["id"] or "0"): row for row in rows}
 
 
-def combat_data(tables, skills, artifacts):
+def combat_data(tables, terms, skills, artifacts):
     def numbers(row, fields):
         stats = {}
         for label, column in fields.items():
@@ -115,6 +115,16 @@ def combat_data(tables, skills, artifacts):
         "cooldown": "SkillCoolTime", "statusChance": "SkillEffectChance", "count": "SkillCount",
         "chain": "SkillChainCount", "hits": "AttackCount", "duration": "LifeTime",
         "interval": "AttackCoolTime", "value": "SkillValue", "value2": "SkillValue2",
+        "value3": "SkillValue3", "value4": "SkillValue4", "travelSpeed": "ProjectileSpeed",
+        "hitWidth": "SpecialSearchSizeX", "pierce": "ProjectilePenetrations", "makeTime": "MakeTime",
+    }
+    mod_fields = {
+        "power": "SkillDamage", "scale": "SkillScale", "chance": "SkillChance",
+        "count": "SkillCount", "chain": "SkillChain", "castSpeed": "SkillSpeed",
+        "moveSpeed": "SkillMoveSpeed", "cooldownDown": "SkillCoolTimeDown", "haste": "SkillHaste",
+        "hitSpeed": "SkillHitSpeed", "hits": "SkillHitCount", "lifeScale": "SkillLifeTimePercent",
+        "life": "SkillLifeTime", "intervalScale": "SkillInterval", "range": "SkillSearchRange",
+        "pierce": "SkillPierceCount", "conversion": "SkillConversion",
     }
     artifact_fields = {
         "power": "SkillPower", "chance": "SkillChance", "haste": "SkillHaste",
@@ -133,35 +143,41 @@ def combat_data(tables, skills, artifacts):
     trait_types = {
         0: "출혈", 100: "화염", 200: "번개", 300: "냉기", 400: "독", 500: "신성", 600: "암흑",
         10000: "물리", 10100: "마법", 10200: "저주", 10300: "조준", 10400: "폭탄",
-        10500: "주문", 10600: "투사체", 10700: "근접", 10800: "연쇄", 10900: "소환",
+        10500: "주문", 10600: "투사체", 10700: "근접", 10800: "연쇄", 10900: "소환", 11000: "인챈트",
     }
+
     def artifact_stats(row, tags):
         return {
             **numbers(row, artifact_fields),
+            **(numbers(row, {"eggSpeed": "Other1", "eggCrit": "Other2"}) if row["id"] == "90" else {}),
             "tags": [label for key, label in TAG_NAMES.items() if tags.get("Tag_" + key) == "1" and tags.get("all") != "1"],
             "any": tags.get("AndOr") == "1",
             "used": row.get("Consumable") == "true" or row.get("Usable") == "true",
         }
 
-    skill_stats = {item["id"]: numbers(skill_rows[item["id"] * 10], skill_fields) for item in skills}
-    lightning_mods = {
-        16: {160: {"markPower": "Other1", "markTime": "Other2"}, 162: {"extraDuration": "SkillLifeTime"}},
-        37: {370: {"counterInterval": "Other1"}, 371: {"counterShock": "Other1"}, 372: {"shockTargetPower": "Other1"}},
-        98: {
-            980: {"extraConversion": "SkillConversion"},
-            981: {"powerPerConversion": "Other1", "conversionPowerCap": "Other2"},
-            982: {"extraShockStacks": "Other1"},
-        },
-    }
-    for skill_id, upgrades in lightning_mods.items():
-        if skill_id in skill_stats:
-            for mod_id, fields in upgrades.items():
-                skill_stats[skill_id].update(numbers(skill_mods.get(mod_id, {}), fields))
-    if 22 in skill_stats:
-        skill_stats[22].update(numbers(skill_rows[220], {"travelSpeed": "ProjectileSpeed", "hitWidth": "SpecialSearchSizeX"}))
+    def skill_stats(skill_id):
+        base = skill_rows[skill_id * 10]
+        upgrades = []
+        for slot in range(4):
+            row = skill_mods.get(skill_id * 10 + slot)
+            if row is None:
+                upgrades.append(None)
+                continue
+            key = f"Skill/Skill{skill_id}.Mod{slot}"
+            entry = {
+                "name": terms.get(key + ".Name") or ("특수 개조" if slot == 3 else f"일반 개조 {slot + 1}"),
+                "stats": numbers(row, mod_fields),
+                "effect": terms.get(key + ".PowerText", ""),
+            }
+            if row.get("SkillStatusType") and row.get("SkillStatusChance"):
+                entry["status"] = [row["SkillStatusType"], float(row["SkillStatusChance"])]
+            if any(row.get(f"Other{i}") for i in range(1, 4)):
+                entry["parameters"] = [float(row.get(f"Other{i}") or 0) for i in range(1, 4)]
+            upgrades.append(entry)
+        return {**numbers(base, skill_fields), "pattern": base.get("MakeType", ""), "upgrades": upgrades}
 
     return {
-        "skills": skill_stats,
+        "skills": {item["id"]: skill_stats(item["id"]) for item in skills},
         "artifacts": {item["id"]: artifact_stats(artifact_rows[item["id"]], artifact_tags.get(item["id"], {}))
                       for item in artifacts if item["kind"] == "artifact"},
         "traits": {tag: [[int(row["count"]), *(float(row.get(f"value{i:02}") or 0) for i in range(1, 8))]
@@ -317,7 +333,7 @@ def main():
         "skills": skills,
         "artifacts": artifacts,
         "equipment": equipment_entries(tables, terms, bundles),
-        "combat": combat_data(tables, skills, artifacts),
+        "combat": combat_data(tables, terms, skills, artifacts),
     }
     output = Path(__file__).resolve().parents[1] / "generated"
     output.mkdir(exist_ok=True)

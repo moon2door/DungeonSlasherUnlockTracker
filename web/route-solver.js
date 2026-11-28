@@ -75,6 +75,7 @@ function requirements(key, condition) {
   if (key === "s104") traits["유물/화염"] = 7;
   if (["s70", "a134", "a357"].includes(key)) traits["공격/폭탄"] = 2;
   if (key === "s102") traits["공격/폭탄"] = 1;
+  if (key === "a9") traits["공격/물리"] = 1;
   if (["a46", "a66"].includes(key)) traits["스킬/독"] = 1;
   if (key === "a179") traits["공격/화염"] = 1;
   return traits;

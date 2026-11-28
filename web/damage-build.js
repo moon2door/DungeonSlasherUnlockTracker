@@ -1,4 +1,6 @@
+import { chooseTier, countTraits, elements, scoreBuild } from "./build-score.js";
 import { allowsSkill, artifactBag, gearSlot, gearSlots, tagsOf } from "./party.js";
+import { fullNormal, modeAllowed, requiredSkillUpgrades, skillModes, special } from "./skill-upgrades.js";
 import { artifactTraits, temporaryTraits } from "./unlock-loadouts.js";
 
 // Starting points from played builds. The score and the player's available gear
@@ -16,220 +18,91 @@ const themes = [
   { tags: ["암흑", "조준"], skills: [38, 47, 50, 11, 74, 65, 85, 94], relics: [166, 278, 331, 165, 30, 286, 110] },
 ];
 
-const elements = ["번개", "독", "화염", "냉기", "암흑", "출혈", "신성"];
-const blockingRelics = new Set([35, 88, 90, 104, 227, 288]); // Includes reversed controls and disabled skill slots.
+const blockingRelics = new Set([35, 88, 90, 104, 227, 288]);
 const extraEffects = new Set([29, 30, 54, 66, 72, 75, 110, 129, 143, 148, 160, 161, 166, 237, 247,
   253, 278, 282, 286, 331, 366, 370, 373]);
 const numericEffects = ["power", "chance", "haste", "cooldown", "count", "countScale", "chain", "duration",
   "attack", "speed", "crit", "scale"];
-const percent = (n) => (n ?? 0) / 100;
-const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
-const chooseTier = (rows, count) => (rows ?? []).findLast(([threshold]) => threshold <= count) ?? [];
-function affects(relic, skill) {
-  const tags = relic.stat.tags ?? [];
-  return relic.stat.any && tags.length ? tags.some((tag) => skill.tags.has(tag)) : tags.every((tag) => skill.tags.has(tag));
-}
 const repeatable = (pick) => pick.slot === "attack" && ["메인", "서브"].some((tag) => pick.tags.has(tag));
 
-function chainHits(skill, bounces, boss) {
-  if (skill.id === 85) return Math.min(12, bounces);
-  if (!skill.tags.has("연쇄")) return 1;
-  // Use an isolated boss for the base comparison, with spillover in room clears.
-  // Chain of Death uses its chain count as repeated hits on the same target.
-  return boss ? 1 : 1 + .14 * clamp(bounces - 1, 0, 14);
-}
-
-function prepare(item, combat) {
+function prepare(item, combat, mode) {
   const stat = (item.key[0] === "s" ? combat.skills[item.id] : combat.artifacts[item.id]) ?? {};
   const slot = gearSlot(item, temporaryTraits);
-  return { item, key: item.key, id: item.id, stat, tags: new Set(tagsOf(item)),
-    slot: slot === "artifact" && stat.used ? "used" : slot };
+  return { item, key: item.key, id: item.id, stat, tags: new Set(tagsOf(item)), mode,
+    slot: slot === "artifact" && stat.used ? "used" : slot,
+    signature: item.key + (mode?.mask ? "." + mode.mask : "") };
 }
 
-function countTraits(gear, party) {
-  const counts = { ...party.traits };
-  const add = (tag, n = 1) => { if (tag) counts[tag] = (counts[tag] ?? 0) + n; };
-  const seen = new Set();
-  for (const pick of gear) {
-    if (seen.has(pick.key)) continue;
-    seen.add(pick.key);
-    if (pick.key[0] === "s") {
-      for (const tag of pick.tags) add(tag);
-    } else if (pick.slot === "artifact") {
-      for (const [tag, count] of Object.entries(artifactTraits[pick.id] ?? {})) add(tag, count);
-    }
-  }
-  if (gear.some(({ key }) => key === "a288")) for (const tag of elements.slice(0, -1)) add(tag, -1);
-  if (gear.some(({ key }) => key === "a287") && gear.some(({ key }) => key === "a286")) add("암흑");
-  return counts;
+function fits(pick, equipped, allowRepeatedSpecial) {
+  return !equipped.some((other) => other.key === pick.key
+    && (!repeatable(pick) || (!allowRepeatedSpecial && (pick.mode.mask & special) && (other.mode.mask & special))));
 }
 
-function scoreBuild(gear, data, party, focus, late, boss) {
-  const counts = countTraits(gear, party);
-  const tiers = Object.fromEntries(Object.entries(counts).filter(([tag]) => data.traits[tag])
-    .map(([tag, count]) => [tag, chooseTier(data.traits[tag], count)]));
-  const relics = gear.filter((x) => x.slot === "artifact");
-  const equipped = new Map(relics.map((x) => [x.id, x.stat]));
-  const power = (id) => equipped.get(id)?.effectPower ?? 0;
-  const skills = gear.filter((x) => x.key[0] === "s");
-  const buffs = new Set(skills.filter((x) => x.slot === "buff").map((x) => x.id));
-  const shield = late && buffs.has(37) ? data.skills[37] : null;
-  const enchants = skills.filter((x) => x.tags.has("인챈트"));
-  const lightningStrike = enchants.find((x) => x.id === 98)?.stat;
-  const strikeConversion = lightningStrike ? (lightningStrike.power ?? 0) * 100
-    + (late ? lightningStrike.extraConversion ?? 0 : 0) : 0;
-  const strikePower = late && lightningStrike
-    ? Math.min(lightningStrike.conversionPowerCap ?? 0, strikeConversion * (lightningStrike.powerPerConversion ?? 0)) : 0;
-  const attacks = skills.filter((x) => x.slot === "attack").slice(0, equipped.has(227) ? 3 : gearSlots.attack)
-    .filter((x) => !x.tags.has("인챈트"));
-  const bombTypes = new Set(attacks.filter((x) => x.tags.has("폭탄")).map((x) => x.id)).size;
-  const physical = tiers["물리"] ?? [], dark = tiers["암흑"] ?? [], divine = tiers["신성"] ?? [];
+function publicPick(pick, seenSpecial) {
+  if (!pick.mode?.mask) return pick.item;
+  const isSpecial = Boolean(pick.mode.mask & special);
+  const repeated = isSpecial && seenSpecial.has(pick.key);
+  if (isSpecial) seenSpecial.add(pick.key);
+  return { ...pick.item, upgrade: { mask: pick.mode.mask,
+    normal: pick.mode.normal, special: isSpecial,
+    notes: repeated ? [...pick.mode.notes, "같은 스킬의 추가 특수 개조 · 일곱 번째 편지로 획득"] : pick.mode.notes } };
+}
 
-  // A common boss-fight baseline keeps runs comparable. Cast estimates assume
-  // regular basic hits and only partial overlap for spread and bounce attacks.
-  const extraAttack = relics.reduce((sum, { stat }) => sum + (stat.attack ?? 0), 0);
-  const attack = (1 + extraAttack / 45) * (1 + percent(physical[1]) + (buffs.has(10) ? .10 : 0)
-    + (buffs.has(78) ? .05 : 0) + (equipped.has(161) ? (late ? .30 : .15) : 0)
-    + (equipped.has(282) ? (late ? .15 : .06) : 0) + (equipped.has(278) ? (late ? .20 : .07) : 0));
-  const basicRate = 2.2 * Math.max(.35, 1 + relics.reduce((sum, { stat }) => sum + percent(stat.speed), 0)
-    + (buffs.has(7) ? .07 : 0) + (buffs.has(78) ? .05 : 0));
-  const critChance = clamp(.15 + percent(physical[2]) + percent(dark[1]) + (enchants.some((x) => x.id === 94) ? .10 : 0)
-    + relics.reduce((sum, { stat }) => sum + percent(stat.crit), 0), 0, 1);
-  const critDamage = .35 + percent(dark[2]) + percent(power(110));
-  const critFactor = 1 + critChance * critDamage;
-  const magic = 1 + percent(tiers["마법"]?.[1]);
-  const skillCrit = dark[0] ? critFactor : 1;
-  const haste = buffs.has(8) ? .10 : 0;
-  const chance = (buffs.has(9) ? .05 : 0) + (attacks.some((x) => x.id === 13) ? .035 : 0);
-  const flatHit = equipped.has(160) ? (late ? 15 : 5) / 45 : 0;
-  const basicPower = 1 + percent(power(143)) + (buffs.has(47) ? .08 : 0) + (buffs.has(38) ? .05 : 0);
-  let basicDamage = basicRate * (basicPower * attack * critFactor + flatHit);
-  if (buffs.has(48)) basicDamage += basicRate / 5 * 1.6 * attack * skillCrit;
-  if (buffs.has(37)) basicDamage += .10 * attack;
-  const shieldShocks = shield?.counterInterval ? percent(shield.counterShock) / shield.counterInterval : 0;
-  const releases = { 번개: shieldShocks, 독: buffs.has(28) ? basicRate * .2 : 0, 화염: 0, 출혈: buffs.has(48) ? basicRate / 5 : 0, 냉기: 0 };
-  const bySkill = [];
-  const copies = new Map();
-  let curseUptime = 0;
-  let assassinateUptime = 0;
-  let lightningMark = 0;
-  for (const skill of attacks) {
-    const { stat, tags, id } = skill;
-    if ((equipped.has(35) && tags.has("서브")) || (equipped.has(88) && !tags.has("신성"))) continue;
-    if (equipped.has(90) && ["메인", "서브", "소환"].some((tag) => tags.has(tag))) continue;
-    const stats = { power: 0, chance: 0, haste: 0, cooldown: 0, count: 0, countScale: 0, chain: 0, duration: 0, scale: 0 };
-    let repeat = 1;
-    for (const relic of relics) {
-      if (!affects(relic, skill)) continue;
-      for (const field in stats) stats[field] += relic.stat[field] ?? 0;
-      if ([29, 30, 54].includes(relic.id)) repeat += percent(relic.stat.effectChance);
-      if (relic.id === 75) repeat++;
-    }
-    if (equipped.has(148)) stats.power += late ? 25 : 15;
-    if (equipped.has(286)) stats.power += late ? 110 : 35;
-    const lightning = tags.has("번개");
-    const bomb = tags.has("폭탄");
-    const summon = tags.has("소환");
-    const holy = tags.has("신성");
-    const probability = Math.max(.01, .14 + percent(stat.chance) + chance + percent(stats.chance));
-    const cooldown = Math.max(.5, ((stat.cooldown || 6) + stats.cooldown) / Math.max(.35, 1 + haste + percent(stats.haste)));
-    const duration = ((stat.duration ?? 0) + (late ? stat.extraDuration ?? 0 : 0)) * (1 + percent(stats.duration));
-    const cycle = summon ? Math.max(duration, cooldown) : cooldown;
-    const casts = tags.has("메인") ? basicRate * (holy && divine[0] ? probability : Math.min(1, probability)) : 1 / cycle;
-    if (id === 74) {
-      assassinateUptime = Math.min(1, duration * casts);
-      continue;
-    }
-    const count = Math.max(1, ((stat.count || 1) + stats.count)
-      * (1 + percent(stats.countScale))) + (bomb ? (tiers["폭탄"]?.[1] ?? 0) + (equipped.get(237)?.effectCount ?? 0) : 0);
-    const extraHoly = holy && divine[0] && equipped.has(88) ? Math.min(3, (divine[2] ?? 0) + Number(equipped.has(33))) : 0;
-    // The drone's count is already its number of shots, not additional drones.
-    const contact = boss && stat.travelSpeed && stat.hitWidth ? Math.min(duration, stat.hitWidth / stat.travelSpeed) : duration;
-    const ticks = id !== 50 && stat.interval > 0 && duration > 0
-      ? clamp(Math.ceil(contact / stat.interval) * (summon && equipped.has(166) ? 2 : 1), 1, 14) : 1;
-    const bounces = (stat.chain ?? 1) + stats.chain + (tiers["연쇄"]?.[1] ?? 0) + (equipped.has(373) ? .65 : 0);
-    const connections = chainHits(skill, bounces, boss);
-    const chainAmp = tags.has("연쇄") && equipped.has(370) ? 1 + .035 * clamp(connections - 1, 0, 12) : 1;
-    // Torn Journal V fires projectiles in different directions. One path is
-    // aimed at an isolated boss, with extra hits only in the room-clear estimate.
-    const copiesOnTarget = boss && equipped.has(21) && tags.has("투사체") ? 1 : count + extraHoly;
-    const hits = Math.max(1, stat.hits ?? 1) * connections * ticks * (1 + .67 * Math.max(0, copiesOnTarget - 1));
-    const bomberPower = equipped.has(134) && bomb ? bombTypes >= 6 ? 75 : bombTypes >= 4 ? 25 : 0 : 0;
-    const powerBonus = stats.power + bomberPower + strikePower + (bomb ? tiers["폭탄"]?.[2] ?? 0 : 0)
-      + (summon ? tiers["소환"]?.[1] ?? 0 : 0)
-      + (tags.has("냉기") ? tiers["냉기"]?.[5] ?? 0 : 0)
-      + (tags.has("투사체") ? (tiers["투사체"]?.[2] ?? 0) * (tiers["투사체"]?.[3] ?? 0) : 0)
-      + (tags.has("근접") ? Math.max(0, stats.scale + (tiers["근접"]?.[1] ?? 0)) * (tiers["근접"]?.[2] ?? 0) : 0)
-      + (tags.has("화염") && buffs.has(104) ? 8 : 0);
-    const copiesBefore = copies.get(id) ?? 0;
-    copies.set(id, copiesBefore + 1);
-    const effectiveHits = hits * casts * repeat * ((tags.has("메인") ? .70 : .82) ** copiesBefore);
-    const amplitude = Math.max(.05, 1 + percent(powerBonus)) * chainAmp * magic;
-    const basePower = (stat.power ?? 0) * (stat.powerScale ?? 1) * (equipped.has(227) ? 2 : 1);
-    const damage = effectiveHits * (basePower * amplitude * attack * skillCrit + flatHit);
-    if (late && stat.markPower) {
-      const covered = Math.min(duration, ticks * (stat.markTime ?? 0));
-      lightningMark = Math.max(lightningMark, percent(stat.markPower) * Math.min(1, covered / cycle));
-    }
-    for (const tag of Object.keys(releases)) {
-      if (tags.has(tag)) releases[tag] += effectiveHits * Math.min(1, percent(stat.statusChance)
-        + (tag === "번개" ? percent(tiers[tag]?.[1]) : tag === "출혈" ? percent(tiers[tag]?.[1]) : 0));
-    }
-    if (tags.has("저주") && damage > 0) curseUptime = Math.max(curseUptime, Math.min(1, duration * casts + .25));
-    bySkill.push({ skill, damage, lightning });
-  }
-
-  const shock = tiers["번개"] ?? [];
-  if (lightningStrike) releases["번개"] += basicRate * percent(shock[1]);
-  if (enchants.some((x) => x.id === 95)) releases["독"] += basicRate * .15;
-  const shockUptime = clamp(releases["번개"] * 1.5, 0, 1);
-  const stackLimit = (shock[5] ?? 0) + (late ? lightningStrike?.extraShockStacks ?? 0 : 0);
-  const shockBonus = 1 + percent(shock[2]) * Math.min(stackLimit, releases["번개"] * (3 + (shock[4] ?? 0)));
-  const curseBonus = 1 + percent(tiers["저주"]?.[2]) * curseUptime;
-  const coil = 1 + percent(power(72)) * shockUptime;
-  const shieldAmplify = 1 + percent(shield?.shockTargetPower) * shockUptime;
-  const execute = dark[4] ? 1 / (1 - percent(dark[4] + (equipped.has(331) ? 5 : 0))) : 1;
-  const poison = tiers["독"] ?? [];
-  const bleed = tiers["출혈"] ?? [];
-  const burn = tiers["화염"] ?? [];
-  const poisonDamage = Math.min(7, releases["독"] * (buffs.has(103) ? 1.5 : 1)) * .14 * (1 + percent(poison[1]))
-    * (1 + percent((poison[2] ?? 0) + power(66) * .55 + (equipped.has(366) ? 12 : 0))) * (poison[4] || 1);
-  const bleedDamage = Math.min(6, releases["출혈"]) * .11 * (1 + percent(bleed[2]));
-  const burnDamage = Math.min(4, releases["화염"]) * .16 * (1 + percent(burn[1]));
-  const burnBurst = equipped.has(253) ? Math.min(basicRate, releases["화염"]) * .32 : 0;
-  const frostDamage = equipped.has(129) ? Math.min(1, releases["냉기"]) * .7 : 0;
-  const staticDamage = equipped.has(247) && releases["번개"] > 0
-    ? percent(equipped.get(247).effectDamage) * shockUptime * .8 : 0;
-  const skillDamage = bySkill.reduce((sum, { skill, damage, lightning }) => {
-    const credited = focus.keys.has(skill.key) || focus.dice && skill.tags.has("물리") && skill.tags.has("서브");
-    const matching = focus.tags.some((tag) => skill.tags.has(tag));
-    return sum + damage * (lightning ? shockBonus * (1 + lightningMark) : 1) * (credited ? 2.6 : matching ? 1.24 : 1);
-  }, 0);
-  const damage = ((basicDamage + skillDamage + (poisonDamage + bleedDamage + burnDamage + burnBurst + frostDamage + staticDamage) * attack)
-    * coil * shieldAmplify * curseBonus * execute * (1 + .10 * assassinateUptime));
-  return damage;
+function themePriority(theme, focus, gear, party) {
+  return theme.tags.reduce((sum, tag) => sum
+    + (focus[tag] ?? focus["스킬/" + tag] ?? focus["공격/" + tag] ?? 0)
+    + gear.filter((x) => x.tags.has(tag)).length + (party.traits[tag] ?? 0), 0);
 }
 
 export function damageLoadout(snapshot, entries, run, known = new Set()) {
   const combat = snapshot.combat;
   const required = run.build.items;
   if (!combat) return { required, optional: [] };
-  const permitted = (item) => item.unlocked || known.has(item.key);
+  const allowed = (item) => item.unlocked || known.has(item.key);
   const targets = new Set(run.tasks.map(({ key }) => key));
-  const gear = required.map((item) => prepare(item, combat));
-  const requiredKeys = new Set(gear.map((x) => x.key));
-  const lockedRelics = new Set(gear.filter((x) => x.slot === "artifact").map((x) => x.id));
+  const modes = new Map(Object.entries(combat.skills).map(([id, stat]) => [Number(id), skillModes(stat)]));
+  const baseGear = required.map((item) => prepare(item, combat));
+  const minimum = requiredSkillUpgrades(run.tasks, baseGear);
+  const beforePandora = targets.has("a194");
   const late = run.tasks.some((task) => task.rank >= 30);
   const boss = run.tasks.some((task) => /보스|호테프|베네딕트|템펠|아크론|켈시|폭탄마/.test(task.action));
+  const letter = entries.get("a220");
+  const repeatedSpecial = Boolean(letter && allowed(letter) && !targets.has(letter.key) && run.tasks.some((task) => task.rank >= letter.chapter));
+  const canFit = (pick, items) => (!beforePandora || pick.key[0] !== "s" || !items.some((x) => x.key === pick.key))
+    && fits(pick, items, repeatedSpecial);
+  const rankedModes = new Map();
+  function variants(item) {
+    if (rankedModes.has(item.key)) return rankedModes.get(item.key);
+    let picks;
+    if (item.key[0] === "s") {
+      const available = modes.get(item.id) ?? skillModes({});
+      const permitted = available.filter((mode) => modeAllowed(mode, minimum.get(item.key), beforePandora));
+      picks = (permitted.length ? permitted : available.slice(0, 1)).map((mode) => prepare(item, combat, mode));
+    } else {
+      picks = [prepare(item, combat)];
+    }
+    rankedModes.set(item.key, picks);
+    return picks;
+  }
+  const requiredKeys = new Set(required.map((x) => x.key));
+  const gear = required.map((item) => {
+    const choices = variants(item);
+    return choices.find((pick) => pick.mode?.mask === fullNormal && late) ?? choices[0];
+  });
+  const lockedRelics = new Set(gear.filter((x) => x.slot === "artifact").map((x) => x.id));
   const namedKills = run.tasks.filter((task) => /스킬.{0,35}(?:로|[을를]\s*(?:이용|사용)해)\s*적|막타/.test(task.action));
   const killSkills = new Set(gear.filter((x) => x.slot === "attack"
     && namedKills.some((task) => task.action.includes(x.item.name))).map((x) => x.key));
+  const activeSkills = new Set(gear.filter((x) => x.key[0] === "s" && run.tasks.some((task) =>
+    /시전|사용하세요|재발동|적에게 피해/.test(task.action) && task.action.includes(x.item.name))).map((x) => x.key));
   const focusTags = Object.keys(run.req).map((tag) => tag.replace(/^(?:공격|스킬|유물)\//, ""));
   if (focusTags.includes("연쇄") && requiredKeys.has("s4")) focusTags.push("번개");
-  const focus = { keys: killSkills, dice: Boolean(run.req["물리 서브"]), tags: focusTags };
-  const pool = [...entries.values()].filter((item) => permitted(item) && !targets.has(item.key)
+  const poisonGoal = run.tasks.some((task) => /중독.{0,7}(?:상태이상|대미지|막타|피해)/.test(task.action));
+  const focus = { keys: killSkills, active: activeSkills, dice: Boolean(run.req["물리 서브"]), tags: focusTags,
+    status: poisonGoal ? "독" : undefined };
+  const pool = [...entries.values()].filter((item) => allowed(item) && !targets.has(item.key)
     && (item.key[0] === "a" || item.key[0] === "s" && allowsSkill(run.party.character.id, item)))
-    .map((item) => prepare(item, combat)).filter((pick) => {
+    .map((item) => variants(item)[0]).filter((pick) => {
       if (requiredKeys.has(pick.key) && !repeatable(pick)) return false;
       if (pick.slot === "artifact") return !blockingRelics.has(pick.id)
         && (extraEffects.has(pick.id) || numericEffects.some((key) => pick.stat[key]) || artifactTraits[pick.id]);
@@ -238,87 +111,189 @@ export function damageLoadout(snapshot, entries, run, known = new Set()) {
       return pick.slot === "buff" || pick.tags.has("인챈트") || !killSkills.size || killSkills.has(pick.key);
     });
   const bag = entries.get(artifactBag);
-  const expanded = requiredKeys.has(artifactBag);
-  const limits = { ...gearSlots, artifact: gearSlots.artifact + Number(expanded || bag && permitted(bag)) };
+  const limits = { ...gearSlots, artifact: gearSlots.artifact + Number(requiredKeys.has(artifactBag) || bag && allowed(bag)) };
   if (lockedRelics.has(227)) limits.attack = Math.min(limits.attack, 3);
   const free = { ...limits };
   for (const { slot } of gear) if (slot in free) free[slot]--;
-  const themesByFit = themes.map((theme) => ({ ...theme, fit: theme.tags.reduce((sum, tag) => sum
-    + (run.req[tag] ?? run.req["스킬/" + tag] ?? run.req["공격/" + tag] ?? 0)
-    + gear.filter((x) => x.tags.has(tag)).length + (run.party.traits[tag] ?? 0), 0)
-    + theme.skills.filter((id) => pool.some((p) => p.key === "s" + id)).length * .3 }))
-    .sort((a, b) => b.fit - a.fit);
-  const rawScore = (items) => scoreBuild([...gear, ...items], combat, run.party, focus, late, boss);
-  const gain = (theme, items) => theme ? items.reduce((sum, x) => sum
-    + Number((x.key[0] === "s" ? theme.skills : theme.relics).includes(x.id)), 0) : 0;
-  const candidates = pool.filter((x) => free[x.slot] > 0);
-  const base = rawScore([]);
-  let best = [], bestScore = base;
-  const lanes = [null, ...themesByFit.slice(0, 3)].map((theme) => ({ theme }));
-  // Evaluate the complementary upgrades together as well as one at a time.
-  // Filling greedily can miss a higher Shock tier that needs several picks.
+
+  const candidates = pool.filter((x) => free[x.slot] > 0).flatMap((pick) => variants(pick.item));
+  const bySlot = Object.fromEntries(Object.keys(free).map((slot) => [slot, candidates.filter((pick) => pick.slot === slot)]));
+  const cache = new Map();
+  const goals = {
+    normal: targets.has("a47") ? 3 : 0,
+    complete: targets.has("a80") ? 3 : 0,
+    special: targets.has("a187") ? 6 : targets.has("a275") ? 4 : 0,
+    equipped: beforePandora ? 5 : 0,
+  };
+  function value(loadout) {
+    const key = loadout.map((pick) => pick.signature).join(",");
+    if (cache.has(key)) return cache.get(key);
+    const damage = scoreBuild(loadout, combat, run.party, focus, late, boss, modes);
+    let normalCount = 0, completeCount = 0, specialCount = 0, occupied = 0, effort = 0;
+    for (const { mode } of loadout) {
+      if (!mode) continue;
+      occupied++;
+      normalCount += mode.normal;
+      completeCount += Number(mode.normal === 3);
+      specialCount += Number(Boolean(mode.mask & special));
+      effort += mode.normal * (late ? .01 : .052) + (mode.mask & special ? late ? .024 : .17 : 0);
+    }
+    // Early routes assign less weight to damage that depends on finding
+    // upgrades. A required upgrade is still always included when available.
+    const progress = Math.min(goals.normal, normalCount) + Math.min(goals.complete, completeCount)
+      + Math.min(goals.special, specialCount) + Math.min(goals.equipped, occupied - specialCount);
+    const result = damage * (1 + .6 * progress) / (1 + effort);
+    if (cache.size < 24000) cache.set(key, result);
+    return result;
+  }
+
+  function tuneModes(loadout) {
+    let current = value(loadout);
+    for (const i of loadout.keys()) {
+      const original = loadout[i];
+      if (!original.mode) continue;
+      const other = loadout.filter((_, index) => i !== index);
+      for (const variant of variants(original.item)) {
+        if (!canFit(variant, other)) continue;
+        const test = [...loadout];
+        test[i] = variant;
+        const score = value(test);
+        if (score > current + .0001) { loadout[i] = variant; current = score; }
+      }
+    }
+    return current;
+  }
+
+  tuneModes(gear);
+  const base = Math.max(1, value(gear));
+  const groups = themes.map((theme) => ({ theme, rank: themePriority(theme, run.req, gear, run.party) }))
+    .sort((a, b) => b.rank - a.rank);
+  const lanes = [{ theme: null, pool: candidates }];
+  // Search each elemental or damage theme, and let the final refinement
+  // consider off-theme relics or skills from the same full pool.
+  for (const { theme } of groups) {
+    const seedPool = candidates.filter((pick) => theme.tags.some((tag) => pick.tags.has(tag))
+      || (pick.slot === "artifact" ? theme.relics.includes(pick.id) || !pick.stat.tags?.length : theme.skills.includes(pick.id)));
+    if (seedPool.some((pick) => pick.slot === "attack")) lanes.push({ theme, pool: seedPool });
+  }
   if (late && focusTags.includes("연쇄") && requiredKeys.has("s4")) {
     const theme = themes[0];
-    const byKey = new Map(candidates.map((pick) => [pick.key, pick]));
     for (const keys of [theme.core.slice(0, 2), theme.core]) {
       const wanted = keys.filter((key) => !requiredKeys.has(key));
-      if (!wanted.length || wanted.some((key) => !byKey.has(key))) continue;
-      const core = wanted.map((key) => byKey.get(key));
-      if (Object.keys(free).every((slot) => core.filter((pick) => pick.slot === slot).length <= free[slot]))
-        lanes.push({ theme, core });
+      const core = wanted.map((key) => candidates.find((pick) => pick.key === key && (!pick.mode || pick.mode.mask === 7)));
+      if (core.length && core.every(Boolean) && Object.keys(free).every((slot) => core.filter((pick) => pick.slot === slot).length <= free[slot]))
+        lanes.push({ theme, pool: candidates, core });
     }
   }
   const leftHand = entries.get("a227");
-  const soleRelic = leftHand && permitted(leftHand) && !targets.has("a227") && !requiredKeys.has("a227")
-    && free.artifact > 0 && limits.attack - free.attack <= 3 ? prepare(leftHand, combat) : null;
-  if (soleRelic) lanes.push({ theme: themesByFit[0], core: [soleRelic] });
-  for (const { theme, core = [] } of lanes) {
-    const chosen = [...core];
-    const remaining = { ...free };
-    for (const pick of core) remaining[pick.slot]--;
-    if (core.includes(soleRelic)) {
-      remaining.attack = Math.min(remaining.attack, 3 - (limits.attack - free.attack));
+  if (leftHand && allowed(leftHand) && !targets.has("a227") && !requiredKeys.has("a227")
+      && free.artifact > 0 && limits.attack - free.attack <= 3) {
+    lanes.push({ theme: null, pool: candidates, core: variants(leftHand), limited: true });
+  }
+  if (free.artifact > 0) {
+    for (const id of [35, 88, 90, 104, 288]) {
+      const item = entries.get("a" + id);
+      if (!item || !allowed(item) || targets.has(item.key) || requiredKeys.has(item.key)) continue;
+      if (id === 288 && elements.some((tag) => tag !== "신성" && run.req[tag])) continue;
+      if (!Number.isFinite(value([...gear, ...variants(item)]))) continue;
+      const options = id === 35 ? candidates.filter((pick) => !pick.tags.has("서브") || pick.slot === "artifact")
+        : id === 88 ? candidates.filter((pick) => pick.tags.has("신성") || pick.slot === "artifact") : candidates;
+      lanes.push({ theme: null, pool: options, core: variants(item) });
     }
-    const score = (items) => rawScore(items) + base * .017 * gain(theme, items);
-    let current = score(chosen);
-    while (true) {
-      let next = null, high = current + .0001;
-      for (const pick of candidates) {
-        if (remaining[pick.slot] <= 0 || !repeatable(pick) && chosen.includes(pick)) continue;
-        const value = score([...chosen, pick]);
-        if (value > high) { high = value; next = pick; }
+  }
+
+  function fill(items, remaining, search, priority = () => 0) {
+    let current = value(items) + priority(items);
+    for (;;) {
+      let chosen = null, high = current + .0001;
+      for (const pick of search) {
+        if (remaining[pick.slot] <= 0 || !canFit(pick, items)) continue;
+        const test = [...items, pick];
+        const score = value(test) + priority(test);
+        if (score > high) { high = score; chosen = pick; }
       }
-      if (!next) break;
-      chosen.push(next);
-      remaining[next.slot]--;
+      if (!chosen) break;
+      items.push(chosen);
+      remaining[chosen.slot]--;
       current = high;
     }
-    for (let i = core.length; i < chosen.length; i++) {
-      const trial = [...chosen];
-      for (const pick of candidates) {
-        if (pick.slot !== chosen[i].slot || pick === chosen[i] || !repeatable(pick) && chosen.includes(pick)) continue;
-        trial[i] = pick;
-        const value = score(trial);
-        if (value > current + .0001) { current = value; chosen[i] = pick; }
+  }
+  const partials = [];
+  for (const { theme, pool: options, core = [], limited } of lanes) {
+    const loadout = [...gear, ...core];
+    const remaining = { ...free };
+    for (const pick of core) remaining[pick.slot]--;
+    if (limited) remaining.attack = Math.min(remaining.attack, 3 - (limits.attack - free.attack));
+    const themeBonus = (items) => theme ? base * .014 * items.reduce((n, x) =>
+      n + Number((x.slot === "artifact" ? theme.relics : theme.skills).includes(x.id)), 0) : 0;
+    fill(loadout, remaining, options, themeBonus);
+    tuneModes(loadout);
+    partials.push({ loadout, limited, score: value(loadout) });
+  }
+  partials.sort((a, b) => b.score - a.score);
+  let best = [...gear], bestScore = value(best);
+  for (const result of partials.slice(0, 4)) {
+    const { loadout, limited } = result;
+    let current = value(loadout);
+    const topSwaps = [];
+    for (let i = gear.length; i < loadout.length; i++) {
+      const currentPick = loadout[i];
+      if (currentPick.key === "a227") continue;
+      const other = loadout.filter((_, index) => i !== index);
+      let bestSwap = null, swapScore = -Infinity;
+      for (const pick of bySlot[currentPick.slot]) {
+        if (!canFit(pick, other) || pick.signature === currentPick.signature) continue;
+        const test = [...loadout];
+        test[i] = pick;
+        const score = value(test);
+        if (score > swapScore) { bestSwap = pick; swapScore = score; }
+      }
+      if (bestSwap && swapScore > current + .0001) {
+        loadout[i] = bestSwap;
+        current = swapScore;
+      } else if (bestSwap) {
+        topSwaps.push({ slot: i, pick: bestSwap });
       }
     }
-    const value = rawScore(chosen);
-    if (value > bestScore) { bestScore = value; best = chosen; }
+    // A pair can unlock an elemental tier that is invisible to a single swap.
+    for (const [i, first] of topSwaps.entries()) {
+      for (const next of topSwaps.slice(i + 1)) {
+        const test = loadout.filter((_, index) => index !== first.slot && index !== next.slot);
+        if (!canFit(first.pick, test) || !canFit(next.pick, [...test, first.pick])) continue;
+        const trial = [...loadout];
+        trial[first.slot] = first.pick;
+        trial[next.slot] = next.pick;
+        const score = value(trial);
+        if (score > current + .0001) {
+          loadout[first.slot] = first.pick;
+          loadout[next.slot] = next.pick;
+          current = score;
+        }
+      }
+    }
+    const left = { ...limits };
+    if (limited) left.attack = 3;
+    for (const { slot } of loadout) if (slot in left) left[slot]--;
+    fill(loadout, left, candidates);
+    current = tuneModes(loadout);
+    if (current > bestScore) { best = loadout; bestScore = current; }
   }
-  // Drop individually redundant effects after the final swaps.
-  for (let i = best.length - 1; i >= 0; i--) {
-    const rest = best.filter((_, j) => j !== i);
-    if (rawScore(rest) >= bestScore - .0001) best = rest;
+
+  for (let i = best.length - 1; i >= gear.length; i--) {
+    if (best[i].key === "a227") continue;
+    const rest = best.filter((_, index) => i !== index);
+    const score = value(rest);
+    if (score >= bestScore - .0001) { best = rest; bestScore = score; }
   }
-  const relicOrder = [...gear, ...best].filter((x) => x.slot === "artifact");
+  const relicOrder = best.filter((x) => x.slot === "artifact");
   const expandedRelic = relicOrder[gearSlots.artifact]?.key;
-  const before = countTraits(gear, run.party), after = countTraits([...gear, ...best], run.party);
+  const fixed = best.slice(0, gear.length);
+  const before = countTraits(fixed, run.party), after = countTraits(best, run.party);
   const bonuses = [...elements, "폭탄", "연쇄"].filter((tag) =>
     chooseTier(combat.traits[tag], after[tag])[0] > (chooseTier(combat.traits[tag], before[tag])[0] ?? 0))
     .slice(0, 3).map((tag) => tag + " " + after[tag]);
-  const upgradeNotes = {};
-  if (late && [...gear, ...best].some((pick) => pick.key === "s98") && gear.some((pick) => pick.key === "s4"))
-    upgradeNotes.s98 = "일반 개조 추천 · 특수 개조 시 연쇄 번개 발동 불가";
-  return { required, optional: best.map((x) => x.item), expandedRelic, upgradeNotes,
-    bag: expandedRelic && bag ? bag : null, bonuses, consumables: gear.filter((x) => x.slot === "used").map((x) => x.key) };
+  const seenSpecial = new Set();
+  const picks = best.map((pick) => publicPick(pick, seenSpecial));
+  return { required: picks.slice(0, gear.length), optional: picks.slice(gear.length), expandedRelic,
+    bag: expandedRelic && bag ? bag : null, bonuses, consumables: fixed.filter((x) => x.slot === "used").map((x) => x.key) };
 }
